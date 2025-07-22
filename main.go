@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 const (
@@ -38,20 +38,20 @@ const (
 
 type Scheduler struct {
 	procInfo               []map[string]any
-	processSwitchBehaviour any
-	ioDoneBehaviour        any
+	processSwitchBehaviour string
+	ioDoneBehaviour        string
 	ioLength               int
 	currProc               int
-	ioFinishTimes          map[int][]time.Time
+	ioFinishTimes          map[int][]int
 }
 
-func NewScheduler(processSwitchBehaviour, ioDoneBehavior any, ioLength int) *Scheduler {
+func NewScheduler(processSwitchBehaviour, ioDoneBehavior string, ioLength int) *Scheduler {
 	return &Scheduler{
 		procInfo:               make([]map[string]any, 10),
 		processSwitchBehaviour: processSwitchBehaviour,
 		ioDoneBehaviour:        ioDoneBehavior,
 		ioLength:               ioLength,
-		ioFinishTimes: make(map[int][]time.Time),
+		ioFinishTimes:          make(map[int][]int),
 	}
 }
 
@@ -217,11 +217,11 @@ func (sched *Scheduler) GetNumRunnable() int {
 	return n
 }
 
-func (sched *Scheduler) GetIOsInflight(currentTime time.Time) int {
+func (sched *Scheduler) GetIOsInflight(currentTime int) int {
 	n := 0
 	for pid := range len(sched.procInfo) {
 		for _, t := range sched.ioFinishTimes[pid] {
-			if t.Before(currentTime) {
+			if t > currentTime {
 				n++
 			}
 		}
@@ -243,41 +243,127 @@ func (sched *Scheduler) CheckIfDone() {
 		state := sched.procInfo[sched.currProc][PROC_STATE].(string)
 		if state == STATE_RUNNING {
 			sched.MoveToDone(STATE_RUNNING)
-			sched.NextProc(1)
+			sched.NextProc(-1)
 		}
 	}
 }
 
-func (sched *Scheduler) Run() {
+func (sched *Scheduler) Run() (int, int, int) {
 	clockTick := 0
 	if len(sched.procInfo) == 0 {
-		return
+		return 0, 0, 0
 	}
-	
+
 	// track outstanding IOs, per process
 	for pid := range len(sched.procInfo) {
-		sched.ioFinishTimes[pid] = []time.Time{}
+		sched.ioFinishTimes[pid] = []int{}
 	}
-	
+
 	// make first one active
 	sched.currProc = 0
 	sched.MoveToRunning(STATE_READY)
-	
+
 	// OUTPUT: headers for each column
 	fmt.Printf("%s", "Time")
 	for pid := range len(sched.procInfo) {
 		fmt.Printf("%14s", fmt.Sprintf("PID:%2d", pid))
 	}
-	fmt.Printf("%14%s", "CPU")
-	fmt.Printf("%14%s", "IOs")
+	fmt.Printf("%14s", "CPU")
+	fmt.Printf("%14s", "IOs")
 	fmt.Println()
-	
+
 	ioBusy, cpuBusy := 0, 0
 
 	for sched.GetNumActive() > 0 {
 		clockTick++
+
+		// check for IO finished
+		ioDone := false
+		for pid := range len(sched.procInfo) {
+			if slices.Contains(sched.ioFinishTimes[pid], clockTick) {
+				ioDone = true
+				sched.MoveToReady(STATE_WAIT, pid)
+				if sched.ioDoneBehaviour == IO_RUN_IMMEDIATE {
+					// IO_RUN_IMMEDIATE
+					if sched.currProc != pid {
+						state := sched.procInfo[sched.currProc][PROC_STATE].(string)
+						if state == STATE_RUNNING {
+							sched.MoveToReady(STATE_RUNNING, -1)
+						}
+					}
+					sched.NextProc(pid)
+				} else {
+					// IO_RUN_LATER
+					if sched.processSwitchBehaviour == SCHED_SWITCH_ON_END && sched.GetNumRunnable() > 1 {
+						// this means the process that issued the io should be run
+						sched.NextProc(pid)
+					}
+					if sched.GetNumRunnable() == 1 {
+						// this is the only thing to run: so run it
+						sched.NextProc(pid)
+					}
+					
+				}
+				sched.CheckIfDone()
+			}
+		}
 		
+		// if current proc is RUNNING and has an instruction, execute it 
+		instructionToExecute := ""
+		state := sched.procInfo[sched.currProc][PROC_STATE].(string)
+		insLen := sched.procInfo[sched.currProc][PROC_CODE].([]string)
+		if state == STATE_RUNNING && len(insLen) > 0 {
+			instructionToExecute = insLen[0]
+			cpuBusy++
+		}
+		
+		// OUTPUT: print what everyone is up to
+		if ioDone {
+			fmt.Printf("%3d*", clockTick)
+		} else {
+			fmt.Printf("%3d", clockTick)
+		}
+		for pid := range len(sched.procInfo) {
+			if pid == sched.currProc && instructionToExecute != "" {
+				fmt.Printf("%14s", ("RUN:"+instructionToExecute))
+			} else {
+				fmt.Printf("%14s", sched.procInfo[pid][PROC_STATE])
+			}
+		}
+		
+		// CPU output here: if no instruction executes, output a space, otherwise a 1
+		if instructionToExecute == "" {
+			fmt.Printf("%14s", " ")
+		} else {
+			fmt.Printf("%14s", "1")
+		}
+		
+		// IO output here:
+		numOutstanding := sched.GetIOsInflight(clockTick)
+		if numOutstanding > 0 {
+			fmt.Printf("%14s", fmt.Sprintf("%d", numOutstanding))
+			ioBusy++
+		} else {
+			fmt.Printf("%10s", " ")
+		}
+		fmt.Println()
+		
+		// if this is an IO start instruction, switch to waiting state
+		// and add an IO completion in the future.
+		if instructionToExecute == DO_IO {
+			sched.MoveToWait(STATE_RUNNING)
+			a := sched.ioFinishTimes[sched.currProc]
+			a = append(a, (clockTick + sched.ioLength + 1))
+			sched.ioFinishTimes[sched.currProc] = a
+			if sched.processSwitchBehaviour == SCHED_SWITCH_ON_IO {
+				sched.NextProc(-1)
+			}
+		}
+		
+		// ENDCASE: check if currently running thing is out of instructions
+		sched.CheckIfDone()
 	}
+	return cpuBusy, ioBusy, clockTick
 }
 
 func main() {
