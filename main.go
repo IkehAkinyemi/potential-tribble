@@ -1,9 +1,11 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"log"
 	"math/rand"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,7 +49,7 @@ type Scheduler struct {
 
 func NewScheduler(processSwitchBehaviour, ioDoneBehavior string, ioLength int) *Scheduler {
 	return &Scheduler{
-		procInfo:               make([]map[string]any, 10),
+		procInfo:               make([]map[string]any, 0),
 		processSwitchBehaviour: processSwitchBehaviour,
 		ioDoneBehaviour:        ioDoneBehavior,
 		ioLength:               ioLength,
@@ -57,7 +59,7 @@ func NewScheduler(processSwitchBehaviour, ioDoneBehavior string, ioLength int) *
 
 func (sched *Scheduler) NewProcess() int {
 	procID := len(sched.procInfo)
-	sched.procInfo = append(sched.procInfo, nil)
+	sched.procInfo = append(sched.procInfo, map[string]any{})
 	sched.procInfo[procID][PROC_PC] = 0
 	sched.procInfo[procID][PROC_ID] = procID
 	sched.procInfo[procID][PROC_CODE] = []string{}
@@ -75,26 +77,30 @@ func (sched *Scheduler) NewProcess() int {
 //	compute for 7, then i/o, then compute for 1, then i/o
 func (sched *Scheduler) LoadProgram(program string) {
 	procID := sched.NewProcess()
-	for _, token := range strings.Split(program, ",") {
-		opcode := strings.Split(token, "")
-		c := make([]string, len(opcode))
-		switch opcode[0] {
-		case "c":
-			t, err := strconv.ParseUint(opcode[1], 10, 64)
+	inst := sched.procInfo[procID][PROC_CODE].([]string)
+
+	for token := range strings.SplitSeq(program, ",") {
+		if len(token) > 2 {
+			log.Fatalf("bad token: %s", token)
+		}
+		opcode := token[0]
+		switch opcode {
+		case 'c':
+			t, err := strconv.ParseUint(token[1:], 10, 64)
 			if err != nil {
-				log.Fatalf("bad opcode: expected c<num>; got %#v", opcode)
+				log.Fatalf("bad opcode: expected c<num>; got %s", string(opcode))
 			}
 			for range t {
-				c = append(c, DO_COMPUTE)
+				inst = append(inst, DO_COMPUTE)
 			}
-			sched.procInfo[procID][PROC_CODE] = c
-		case "i":
-			c = append(c, DO_IO, DO_IO_DONE)
-			sched.procInfo[procID][PROC_CODE] = c
+		case 'i':
+			inst = append(inst, DO_IO, DO_IO_DONE)
 		default:
-			log.Fatalf("bad opcode %s (should be c or i)", opcode[0])
+			log.Fatalf("bad opcode %s (should be c or i)", string(opcode))
 		}
 	}
+
+	sched.procInfo[procID][PROC_CODE] = inst
 }
 
 func (sched *Scheduler) Load(programDesc string) {
@@ -105,13 +111,13 @@ func (sched *Scheduler) Load(programDesc string) {
 	}
 
 	numInstructions, err := strconv.ParseInt(tmp[0], 10, 64)
-	chanceCPU, err := strconv.ParseFloat(tmp[1], 10)
+	chanceCPU, err := strconv.ParseFloat(tmp[1], 64)
 	if err != nil {
 		log.Fatal("failed to parse program descriptions")
 	}
 	c := (sched.procInfo[procId][PROC_CODE]).([]string)
 	for range numInstructions {
-		if rand.Float64() < chanceCPU {
+		if rand.Float64() < (chanceCPU / 100.0) {
 			c = append(c, DO_COMPUTE)
 		} else {
 			c = append(c, DO_IO, DO_IO_DONE)
@@ -156,7 +162,7 @@ func (sched *Scheduler) MoveToDone(expected string) {
 }
 
 func (sched *Scheduler) NextProc(pid int) {
-	if pid == -1 {
+	if pid != -1 {
 		sched.currProc = pid
 		sched.MoveToRunning(STATE_READY)
 		return
@@ -173,12 +179,13 @@ func (sched *Scheduler) NextProc(pid int) {
 
 	for pid := range sched.currProc + 1 {
 		got := (sched.procInfo[pid][PROC_STATE]).(string)
-		if got != STATE_READY {
+		if got == STATE_READY {
 			sched.currProc = pid
 			sched.MoveToRunning(STATE_READY)
 			return
 		}
 	}
+
 }
 
 func (sched *Scheduler) GetNumProcesses() int {
@@ -302,21 +309,22 @@ func (sched *Scheduler) Run() (int, int, int) {
 						// this is the only thing to run: so run it
 						sched.NextProc(pid)
 					}
-					
+
 				}
 				sched.CheckIfDone()
 			}
 		}
-		
-		// if current proc is RUNNING and has an instruction, execute it 
+
+		// if current proc is RUNNING and has an instruction, execute it
 		instructionToExecute := ""
 		state := sched.procInfo[sched.currProc][PROC_STATE].(string)
 		insLen := sched.procInfo[sched.currProc][PROC_CODE].([]string)
 		if state == STATE_RUNNING && len(insLen) > 0 {
 			instructionToExecute = insLen[0]
+			sched.procInfo[sched.currProc][PROC_CODE] = insLen[1:]
 			cpuBusy++
 		}
-		
+
 		// OUTPUT: print what everyone is up to
 		if ioDone {
 			fmt.Printf("%3d*", clockTick)
@@ -325,19 +333,19 @@ func (sched *Scheduler) Run() (int, int, int) {
 		}
 		for pid := range len(sched.procInfo) {
 			if pid == sched.currProc && instructionToExecute != "" {
-				fmt.Printf("%14s", ("RUN:"+instructionToExecute))
+				fmt.Printf("%14s", ("RUN:" + instructionToExecute))
 			} else {
 				fmt.Printf("%14s", sched.procInfo[pid][PROC_STATE])
 			}
 		}
-		
+
 		// CPU output here: if no instruction executes, output a space, otherwise a 1
 		if instructionToExecute == "" {
 			fmt.Printf("%14s", " ")
 		} else {
 			fmt.Printf("%14s", "1")
 		}
-		
+
 		// IO output here:
 		numOutstanding := sched.GetIOsInflight(clockTick)
 		if numOutstanding > 0 {
@@ -347,7 +355,7 @@ func (sched *Scheduler) Run() (int, int, int) {
 			fmt.Printf("%10s", " ")
 		}
 		fmt.Println()
-		
+
 		// if this is an IO start instruction, switch to waiting state
 		// and add an IO completion in the future.
 		if instructionToExecute == DO_IO {
@@ -359,13 +367,135 @@ func (sched *Scheduler) Run() (int, int, int) {
 				sched.NextProc(-1)
 			}
 		}
-		
+
 		// ENDCASE: check if currently running thing is out of instructions
 		sched.CheckIfDone()
 	}
 	return cpuBusy, ioBusy, clockTick
 }
 
-func main() {
+type config struct {
+	seed           int
+	program        string
+	processList    string
+	ioLen          int
+	switchBehavior string
+	ioDoneBehavior string
+	solve          bool
+	printStats     bool
+}
 
+func aliasIntFlag(shortName, longName string, defaultVal int, usage string) int {
+	val := defaultVal
+	if shortName != "" {
+		flag.IntVar(&val, shortName, val, usage)
+	}
+	if longName != "" {
+		flag.IntVar(&val, longName, val, usage)
+	}
+	return val
+}
+
+func aliasStringFlag(shortName, longName, defaultVal, usage string) string {
+	val := defaultVal
+	if shortName != "" {
+		flag.StringVar(&val, shortName, val, usage)
+	}
+	if longName != "" {
+		flag.StringVar(&val, longName, val, usage)
+	}
+	return val
+}
+
+func aliasBoolFlag(shortName, longName string, defaultVal bool, usage string) bool {
+	val := defaultVal
+	if shortName != "" {
+		flag.BoolVar(&val, shortName, val, usage)
+	}
+	if longName != "" {
+		flag.BoolVar(&val, longName, val, usage)
+	}
+	return val
+}
+
+func (cfg *config) loadConfig() {
+	cfg.seed = aliasIntFlag("s", "seed", 0, "The random seed")
+	cfg.program = aliasStringFlag("P", "program", "", "More specific controls over program")
+	cfg.processList = aliasStringFlag("l", "processlist", "", "A comma-separated list of processes to run, in the form X1:Y1,X2:Y2,... where X is the number of instructions that process should run, and Y the chances (from 0 to 100) that an instruction will use the CPU or issue an IO (i.e if Y is 100, a process will ONLY use the CPU and issue no I/O; if Y is 0, a process will only issue I/Os)")
+	cfg.ioLen = aliasIntFlag("L", "iolength", 5, "How long an IO takes")
+	cfg.switchBehavior = aliasStringFlag("S", "switch", "SWITCH_ON_IO", "When to switch between processes; SWITCH_ON_ID, SWITCH_ON_END")
+	cfg.ioDoneBehavior = aliasStringFlag("I", "iodone", "IO_RUN_LATER", "Type of behaviour when IO ends; IO_RUN_LATER, IO_RUN_IMMEDIATE")
+	cfg.solve = aliasBoolFlag("c", "", false, "Compute answers for me")
+	cfg.printStats = aliasBoolFlag("p", "printstats", false, "Print statistics at end; only useful with -c flag (otherwise stats are not printed)")
+}
+
+func main() {
+	var cfg config
+	cfg.loadConfig()
+
+	flag.Parse()
+
+	rand.Seed(int64(cfg.seed))
+
+	if cfg.switchBehavior != SCHED_SWITCH_ON_IO && cfg.switchBehavior != SCHED_SWITCH_ON_END {
+		fmt.Fprintf(os.Stderr, "Invalid switch behavior: %s\n", cfg.switchBehavior)
+		os.Exit(1)
+	}
+
+	if cfg.ioDoneBehavior != IO_RUN_IMMEDIATE && cfg.ioDoneBehavior != IO_RUN_LATER {
+		fmt.Fprintf(os.Stderr, "Invalid IO done behavior: %s\n", cfg.ioDoneBehavior)
+		os.Exit(1)
+	}
+
+	sched := NewScheduler(cfg.switchBehavior, cfg.ioDoneBehavior, cfg.ioLen)
+
+	if cfg.program != "" {
+		for _, v := range strings.Split(cfg.program, ":") {
+			sched.LoadProgram(v)
+		}
+	} else {
+		for _, v := range strings.Split(cfg.processList, ",") {
+			sched.Load(v)
+		}
+	}
+
+	if cfg.ioLen < 0 {
+		fmt.Fprintf(os.Stderr, "Invalid IO length; got %d\n", cfg.ioLen)
+		os.Exit(1)
+	}
+
+	if !cfg.solve {
+		fmt.Println("Produce a trace of what happen when you run these processes: ")
+		for pid := range sched.GetNumProcesses() {
+			fmt.Printf("Process %d", pid)
+			for inst := range sched.GetNumInstructions(pid) {
+				fmt.Printf("  %s  ", sched.GetInstruction(pid, inst))
+			}
+			fmt.Println()
+		}
+		fmt.Print("Important behaviours:")
+		fmt.Print("  System will switch when ")
+		if cfg.switchBehavior == SCHED_SWITCH_ON_IO {
+			fmt.Print("the current process is FINISHED or ISSUES AN IO")
+		} else {
+			fmt.Print("the current process is FINISHED")
+		}
+		fmt.Print("  After IOs, the process issuing the IO will ")
+		if cfg.ioDoneBehavior == IO_RUN_IMMEDIATE {
+			fmt.Print("run IMMEDIATELY")
+		} else {
+			fmt.Print("run LATER (when it is its turn")
+		}
+		fmt.Println()
+		os.Exit(0)
+	}
+	cpuBusy, ioBusy, clockTick := sched.Run()
+
+	if cfg.printStats {
+		fmt.Println()
+		fmt.Printf("Stats: Total Time %d\n", clockTick)
+		fmt.Printf("Stats: CPU Busy %d (%.2f%%)\n", cpuBusy, 100.0*float64(cpuBusy)/float64(clockTick))
+		fmt.Printf("Stats: IO Busy %d (%.2f%%)", ioBusy, 100.0*float64(ioBusy)/float64(clockTick))
+		fmt.Println()
+	}
 }
