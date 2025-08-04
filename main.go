@@ -329,7 +329,7 @@ func (sched *Scheduler) Run() (int, int, int) {
 		if ioDone {
 			fmt.Printf("%3d*", clockTick)
 		} else {
-			fmt.Printf("%3d", clockTick)
+			fmt.Printf("%3d ", clockTick)
 		}
 		for pid := range len(sched.procInfo) {
 			if pid == sched.currProc && instructionToExecute != "" {
@@ -385,55 +385,21 @@ type config struct {
 	printStats     bool
 }
 
-func aliasIntFlag(shortName, longName string, defaultVal int, usage string) int {
-	val := defaultVal
-	if shortName != "" {
-		flag.IntVar(&val, shortName, val, usage)
-	}
-	if longName != "" {
-		flag.IntVar(&val, longName, val, usage)
-	}
-	return val
-}
-
-func aliasStringFlag(shortName, longName, defaultVal, usage string) string {
-	val := defaultVal
-	if shortName != "" {
-		flag.StringVar(&val, shortName, val, usage)
-	}
-	if longName != "" {
-		flag.StringVar(&val, longName, val, usage)
-	}
-	return val
-}
-
-func aliasBoolFlag(shortName, longName string, defaultVal bool, usage string) bool {
-	val := defaultVal
-	if shortName != "" {
-		flag.BoolVar(&val, shortName, val, usage)
-	}
-	if longName != "" {
-		flag.BoolVar(&val, longName, val, usage)
-	}
-	return val
-}
-
-func (cfg *config) loadConfig() {
-	cfg.seed = aliasIntFlag("s", "seed", 0, "The random seed")
-	cfg.program = aliasStringFlag("P", "program", "", "More specific controls over program")
-	cfg.processList = aliasStringFlag("l", "processlist", "", "A comma-separated list of processes to run, in the form X1:Y1,X2:Y2,... where X is the number of instructions that process should run, and Y the chances (from 0 to 100) that an instruction will use the CPU or issue an IO (i.e if Y is 100, a process will ONLY use the CPU and issue no I/O; if Y is 0, a process will only issue I/Os)")
-	cfg.ioLen = aliasIntFlag("L", "iolength", 5, "How long an IO takes")
-	cfg.switchBehavior = aliasStringFlag("S", "switch", "SWITCH_ON_IO", "When to switch between processes; SWITCH_ON_ID, SWITCH_ON_END")
-	cfg.ioDoneBehavior = aliasStringFlag("I", "iodone", "IO_RUN_LATER", "Type of behaviour when IO ends; IO_RUN_LATER, IO_RUN_IMMEDIATE")
-	cfg.solve = aliasBoolFlag("c", "", false, "Compute answers for me")
-	cfg.printStats = aliasBoolFlag("p", "printstats", false, "Print statistics at end; only useful with -c flag (otherwise stats are not printed)")
-}
-
 func main() {
-	var cfg config
-	cfg.loadConfig()
+	var cfg = &config{}
+
+	flag.IntVar(&cfg.seed, "s", 0, "The random seed")
+	flag.StringVar(&cfg.program, "P", "", "More specific controls over program")
+	flag.StringVar(&cfg.processList, "l", "", "A comma-separated list of processes to run, in the form X1:Y1,X2:Y2,... where X is the number of instructions that process should run, and Y the chances (from 0 to 100) that an instruction will use the CPU or issue an IO (i.e if Y is 100, a process will ONLY use the CPU and issue no I/O; if Y is 0, a process will only issue I/Os)")
+	flag.IntVar(&cfg.ioLen, "L", 5, "How long an IO takes")
+	flag.StringVar(&cfg.switchBehavior, "S", "SWITCH_ON_IO", "When to switch between processes; SWITCH_ON_ID, SWITCH_ON_END")
+	flag.StringVar(&cfg.ioDoneBehavior, "I", "IO_RUN_LATER", "Type of behaviour when IO ends; IO_RUN_LATER, IO_RUN_IMMEDIATE")
+	flag.BoolVar(&cfg.solve, "c", false, "Compute answers for me")
+	flag.BoolVar(&cfg.printStats, "p", false, "Print statistics at end; only useful with -c flag (otherwise stats are not printed)")
 
 	flag.Parse()
+
+	fmt.Printf("%#v\n", cfg)
 
 	rand.Seed(int64(cfg.seed))
 
@@ -455,6 +421,7 @@ func main() {
 		}
 	} else {
 		for _, v := range strings.Split(cfg.processList, ",") {
+			fmt.Println(v)
 			sched.Load(v)
 		}
 	}
@@ -465,11 +432,11 @@ func main() {
 	}
 
 	if !cfg.solve {
-		fmt.Println("Produce a trace of what happen when you run these processes: ")
+		fmt.Println("Produce a trace of what would happen when you run these processes: ")
 		for pid := range sched.GetNumProcesses() {
 			fmt.Printf("Process %d", pid)
 			for inst := range sched.GetNumInstructions(pid) {
-				fmt.Printf("  %s  ", sched.GetInstruction(pid, inst))
+				fmt.Printf("  %s", sched.GetInstruction(pid, inst))
 			}
 			fmt.Println()
 		}
@@ -495,7 +462,7 @@ func main() {
 		fmt.Println()
 		fmt.Printf("Stats: Total Time %d\n", clockTick)
 		fmt.Printf("Stats: CPU Busy %d (%.2f%%)\n", cpuBusy, 100.0*float64(cpuBusy)/float64(clockTick))
-		fmt.Printf("Stats: IO Busy %d (%.2f%%)", ioBusy, 100.0*float64(ioBusy)/float64(clockTick))
+		fmt.Printf("Stats: IO Busy  %d (%.2f%%)", ioBusy, 100.0*float64(ioBusy)/float64(clockTick))
 		fmt.Println()
 	}
 }
